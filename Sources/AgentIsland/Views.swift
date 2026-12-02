@@ -847,6 +847,11 @@ struct ApprovalCard: View {
     /// instead of growing it past the shell the card is bottom-aligned in.
     static let noteLines = 3
 
+    /// What the open "why" row costs the shell: `noteLines` of Type.small plus the block's own
+    /// 6+6 vertical padding and the 6 above it. `approvalSize` must add this or the field's
+    /// last lines push the header, and the Deny button with it, off the top.
+    static let noteHeight: CGFloat = CGFloat(noteLines) * 15 + 18
+
     /// Extra height the compact shell reserves for the edit summary + up to three preview rows
     /// so the card does not outgrow what `Island.approvalSize` already sized for.
     static func summaryHeight(_ a: Approval) -> CGFloat {
@@ -854,9 +859,51 @@ struct ApprovalCard: View {
         return 18 + CGFloat(EditDiff.preview(edit, limit: 3).count) * 14
     }
 
+    /// The compact card's diff. Drawn only when there is no plan or context panel, which both
+    /// bring their own scroll region and size the shell for it — `approvalSize` reserves room
+    /// for exactly these rows, so anything added here has to be counted in `summaryHeight`.
+    @ViewBuilder private var editSummary: some View {
+        if let edit = approval.edit, approval.plan == nil, context == nil {
+            let c = EditDiff.counts(edit)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(edit.fileName)
+                        .font(Theme.mono(Type.micro)).foregroundColor(Theme.muted)
+                        .lineLimit(1).truncationMode(.middle)
+                    Text("-\(c.removed)").font(Theme.mono(Type.micro)).foregroundColor(Theme.failed)
+                    Text("+\(c.added)").font(Theme.mono(Type.micro)).foregroundColor(Theme.working)
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 18)
+                ForEach(EditDiff.preview(edit, limit: 3)) { line in
+                    HStack(spacing: 4) {
+                        // The sign carries the meaning for anyone who cannot see the colour,
+                        // and it is what a diff reader's eye already looks for.
+                        Text(line.kind == .added ? "+" : "-")
+                            .font(Theme.mono(Type.micro))
+                            .foregroundColor(line.kind == .added ? Theme.working : Theme.failed)
+                        Text(line.text.isEmpty ? " " : line.text)
+                            .font(Theme.mono(Type.micro)).foregroundColor(Theme.muted)
+                            .lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(height: 14)
+                }
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Truncated to one line each on screen, so VoiceOver reads the counts rather than
+            // three clipped fragments nobody can act on.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Edits \(edit.fileName)")
+            .accessibilityValue("\(c.removed) lines removed, \(c.added) added")
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
+            editSummary
             // Sits under the buttons rather than above them: the card is bottom-aligned, so
             // anything that grows above Allow and Deny pushes them off the top of the shell.
             if noteOpen {

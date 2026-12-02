@@ -3896,6 +3896,42 @@ check("and an allow that arrived too late tells the user, as an answer already d
 check("the short deadline is the hook's own, not the card's",
       "deadline: Date().addingTimeInterval(plan != nil ? 50 : 19)" in _ap_hs)
 
+print("\n=== 54b. the edit diff on the approval card ===")
+_dc = subprocess.run([os.path.join(REPO, ".build/release/AgentIsland"), "--check-diff"],
+                     capture_output=True, text=True)
+# These 11 assertions existed but were wired to no flag and no section, so they had never once
+# run. The LCS behind the card is pure logic; there is no reason for it to go unchecked.
+check("the diff's own logic checks pass", _dc.returncode == 0,
+      (_dc.stdout + _dc.stderr).strip().splitlines()[-1][:70] if (_dc.stdout or _dc.stderr) else "no output")
+_d_is = open(os.path.join(REPO, "Sources/AgentIsland/Island.swift")).read()
+_d_vw = open(os.path.join(REPO, "Sources/AgentIsland/Views.swift")).read()
+# An Edit or Write inside the session cwd carries BOTH a rule and a diff, so it is the common
+# case, not an edge one. The rule branch returned a flat 66 while the card drew the diff anyway,
+# and the card is bottom-aligned, so the overflow clipped the top — Allow, Deny and Always.
+check("a rule and a diff on the same ask reserve both heights",
+      "height: 66 + ApprovalCard.summaryHeight(a) + note" in _d_is)
+# The open "why" field was never reserved either; the diff rows above it used up the slack that
+# had been hiding that, so three typed lines pushed the buttons off the top.
+check("the open deny-note field is reserved too",
+      "denyNoteFor == a.id ? ApprovalCard.noteHeight : 0" in _d_is
+      and "static let noteHeight" in _d_vw)
+check("and every branch of the size function carries it",
+      _d_is.count("+ note") >= 3)
+# The window and the card must agree on when the diff is drawn, or one reserves what the other
+# does not paint. Both conditions are plan == nil and no context.
+check("the card draws the diff on exactly the asks the window sized for",
+      "if let edit = approval.edit, approval.plan == nil, context == nil" in _d_vw)
+# 16 Hz poll, and the window, the shell and the card each ask for counts and preview: uncached,
+# the full LCS table ran several times a frame.
+check("the diff is computed once per ask, not once per call",
+      "private static var memo: [EditInput: [DiffLine]]" in
+      open(os.path.join(REPO, "Sources/AgentIsland/EditDiff.swift")).read())
+# Colour alone reaches nobody who cannot see it, and every row is truncated to one line.
+check("the sign carries the meaning, not just the colour",
+      'Text(line.kind == .added ? "+" : "-")' in _d_vw)
+check("and VoiceOver gets the counts rather than three clipped fragments",
+      "lines removed, \\(c.added) added" in _d_vw)
+
 print("\n=== 53. external review: P0s ===")
 _r2_is = open(os.path.join(REPO, "Sources/AgentIsland/Island.swift")).read()
 _r2_cs = open(os.path.join(REPO, "Sources/AgentIsland/CursorSource.swift")).read()

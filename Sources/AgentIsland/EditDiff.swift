@@ -3,10 +3,10 @@ import Foundation
 /// The structured edit behind an Edit/Write/MultiEdit ask. `Approval.fullInput` cannot carry
 /// this: `HookStream.fullText` drops `old_string`, and it is also the dedupe identity (`callKey`)
 /// matched against PostToolUse, so widening it would silently break that match.
-struct EditInput: Equatable {
+struct EditInput: Equatable, Hashable {
     let path: String
     /// One replacement. MultiEdit sends several; Edit one; Write one with an empty `before`.
-    struct Change: Equatable {
+    struct Change: Equatable, Hashable {
         let before: String
         let after: String
     }
@@ -45,8 +45,32 @@ struct DiffLine: Equatable, Identifiable {
 }
 
 enum EditDiff {
+    /// One LCS per distinct ask, not per call. While a card is up the poll runs at 16 Hz and
+    /// the window, the shell and the card each ask for counts and preview, so the uncached
+    /// version ran the full table several times a frame. Bounded to the handful of asks that
+    /// can be on screen at once; `EditInput` is a value type, so it is a sound key.
+    /// The UI reads this on the main actor and `DiffCheck` reads it off one, so the lock is
+    /// what keeps that honest rather than relying on the two never sharing a process.
+    private static var memo: [EditInput: [DiffLine]] = [:]
+    private static let memoLock = NSLock()
+
     /// Every change in the ask, concatenated, with a blank context separator between hunks.
     static func lines(_ input: EditInput) -> [DiffLine] {
+        memoLock.lock()
+        let hit = memo[input]
+        memoLock.unlock()
+        if let hit { return hit }
+        // Built outside the lock: the LCS is the slow part, and a duplicate build costs less
+        // than holding the lock across it would.
+        let computed = build(input)
+        memoLock.lock()
+        if memo.count > 24 { memo.removeAll() }
+        memo[input] = computed
+        memoLock.unlock()
+        return computed
+    }
+
+    private static func build(_ input: EditInput) -> [DiffLine] {
         var out: [DiffLine] = []
         for change in input.changes {
             if !out.isEmpty { out.append(DiffLine(kind: .context, text: "", id: out.count)) }

@@ -487,12 +487,22 @@ final class Island: NSObject, ObservableObject {
     /// buttons went off-screen and the only way left to answer was the terminal.
     func approvalSize(_ a: Approval) -> CGSize {
         let big = a.plan != nil || approvalContext != nil
+        // The open "why" field is content like any other, so it has to be reserved too. It was
+        // not, and the diff rows above it used up the slack that had been hiding that: three
+        // typed lines then clipped the header off the top, taking the note button with it.
+        let note = denyNoteFor == a.id ? ApprovalCard.noteHeight : 0
         // A savable rule brings a third button and its preview line, so the small card grows.
-        if !big, a.rule != nil { return CGSize(width: 680, height: 66) }
+        // An Edit or Write carries BOTH a rule and a diff, so the two heights add: reserving
+        // only the rule's clipped the diff's rows off the top, where Allow and Deny live.
+        if !big, a.rule != nil {
+            return CGSize(width: 680, height: 66 + ApprovalCard.summaryHeight(a) + note)
+        }
         // An edit summary is worth reading before approving a write, so the compact card
         // reserves its rows here rather than letting the stack outgrow the shell.
-        if !big, a.edit != nil { return CGSize(width: 560, height: 46 + ApprovalCard.summaryHeight(a)) }
-        return CGSize(width: big ? 640 : 560, height: big ? 300 : 46)
+        if !big, a.edit != nil {
+            return CGSize(width: 560, height: 46 + ApprovalCard.summaryHeight(a) + note)
+        }
+        return CGSize(width: big ? 640 : 560, height: (big ? 300 : 46) + note)
     }
 
     /// The approval card is wider than a toast and must be fully clickable.
