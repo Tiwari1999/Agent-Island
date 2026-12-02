@@ -53,8 +53,14 @@ while [ "$i" -lt "$HARD_TENTHS" ]; do
         # The id is ours and the directory is ours, but read the file only if it is ours too:
         # this string decides whether a shell command runs.
         [ -O "$DECISIONS/$id" ] || continue
-        decision=$(cat "$DECISIONS/$id" 2>/dev/null)
+        # Line 1 is the verdict; anything after it is the reason the user typed. Reading the
+        # verdict from line 1 alone keeps an old hook working against a new app, and keeps the
+        # string that decides whether a command runs separate from free text.
+        body=$(cat "$DECISIONS/$id" 2>/dev/null)
         rm -f "$DECISIONS/$id" 2>/dev/null
+        decision=${body%%$'\n'*}
+        reason=''
+        case "$body" in *$'\n'*) reason=${body#*$'\n'} ;; esac
         case "$decision" in
             allow|deny)
                 # Nothing recorded which half lost an approval, so "I clicked allow and nothing
@@ -62,8 +68,20 @@ while [ "$i" -lt "$HARD_TENTHS" ]; do
                 printf '%s permission %s: %s by the island\n' "$(date -u +%FT%TZ)" "$id" "$decision" \
                     >> "${AGENTISLAND_LOG:-/tmp/agentisland.log}" 2>/dev/null
                 # PermissionRequest reads decision.behavior; permissionDecision is PreToolUse's and was silently dropped.
-                msg=''; [ "$decision" = deny ] && msg=',"message":"Denied from Agent Island"'
-                printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"%s"%s}}}\n' "$decision" "$msg"
+                # A typed reason is arbitrary text, so json.dumps builds the payload: printf
+                # would emit broken JSON the first time anyone typed a quote or a backslash,
+                # and broken JSON here silently loses the decision the user already made.
+                if [ "$decision" = deny ]; then
+                    REASON="$reason" python3 -c '
+import json, os, sys
+r = "".join(c for c in os.environ.get("REASON", "") if c.isprintable() or c == "\n").strip()[:2000]
+msg = "Denied from Agent Island" + (": " + r if r else "")
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                         "decision": {"behavior": "deny", "message": msg}}}))
+' 2>/dev/null || printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"Denied from Agent Island"}}}\n'
+                else
+                    printf '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\n'
+                fi
                 exit 0 ;;
             *) exit 0 ;;
         esac

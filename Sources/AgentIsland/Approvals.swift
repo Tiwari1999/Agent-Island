@@ -126,14 +126,29 @@ enum Approvals {
     /// This file is the one that says a shell command may run, so it gets exactly the care the
     /// answer file gets: refuse a directory that is not ours, create the file owner-only, and
     /// rename it into place so the hook never reads half of it.
-    static func decide(_ approval: Approval, allow: Bool) {
+    /// A denial reason rides on the lines after the verdict, so the hook reads the word that
+    /// decides whether a command runs from line 1 alone and free text can never become it.
+    static func decide(_ approval: Approval, allow: Bool, reason: String = "") {
         guard validID(approval.id), ensureDir() else { return }
         let path = (decisionsDir as NSString).appendingPathComponent(approval.id)
         let part = path + ".part"
+        var body = allow ? "allow" : "deny"
+        let note = cleanReason(reason)
+        if !allow, !note.isEmpty { body += "\n" + note }
         guard FileManager.default.createFile(
-                atPath: part, contents: Data((allow ? "allow" : "deny").utf8),
+                atPath: part, contents: Data(body.utf8),
                 attributes: [.posixPermissions: 0o600]) else { return }
         if rename(part, path) != 0 { try? FileManager.default.removeItem(atPath: part) }
+    }
+
+    /// The reason reaches the agent as JSON, so strip what would make it unreadable there and
+    /// cap it: the hook enforces the same 2000 again, since either side can be the older one.
+    static let reasonLimit = 2000
+    static func cleanReason(_ raw: String) -> String {
+        let kept = raw.unicodeScalars.filter { $0 == "\n" || !CharacterSet.controlCharacters.contains($0) }
+        return String(String.UnicodeScalarView(kept))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(reasonLimit).description
     }
 
     /// The hook treats a heartbeat older than 15s as "no island", so beat well inside that.

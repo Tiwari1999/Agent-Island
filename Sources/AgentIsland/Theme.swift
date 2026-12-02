@@ -75,8 +75,9 @@ enum Theme {
 /// switch on .snappy(0.2) beside a shell on .spring(0.30/0.85) — so things that move together
 /// ran on different clocks, which is what reads as rough.
 enum Motion {
-    /// Opening overshoots slightly on purpose; 0.82 settled dead flat and read as a resize.
-    static let shell   = Animation.spring(response: 0.38, dampingFraction: 0.76)
+    /// Convergent open curve across shipping notch apps: slight underdamping so the shell
+    /// lands with presence instead of a flat resize.
+    static let shell   = Animation.spring(response: 0.42, dampingFraction: 0.8, blendDuration: 0)
     /// Contents used to hard-cut while the shell sprang around them — the silhouette moved and
     /// everything inside it snapped.
     ///
@@ -89,7 +90,9 @@ enum Motion {
         insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .top))
             .animation(.easeOut(duration: 0.20).delay(0.08)),
         removal: .opacity.animation(.easeIn(duration: 0.10)))
-    static let content = Animation.spring(response: 0.26, dampingFraction: 0.90)
+    /// Same physics family as `shell` — a second near-duplicate spring was fighting it on open.
+    static let content = shell
+    /// Micro toggles (surface flip, hover-reveal) need a short ease, not shell's overshoot.
     static let quick   = Animation.easeOut(duration: 0.15)
     static let hover   = Animation.easeOut(duration: 0.11)
     static let value   = Animation.snappy(duration: 0.24)
@@ -97,13 +100,12 @@ enum Motion {
     /// enough not to leave an afterimage under the next row's hover; never repeats, because a
     /// finished session must stop asking for attention.
     static let settle  = Animation.easeOut(duration: 0.9)
-    /// Chip identity changes only, and only just underdamped: 0.58 read as a toy bouncing,
-    /// 0.78 sits beside `shell`'s 0.76 so an arriving chip and an opening panel share a feel.
-    /// Digits stay on `value` — a count ticking is not a thing appearing.
+    /// Chip identity only: a shorter spring than `shell`, so a small badge does not take the
+    /// panel's open duration. Digits stay on `value`.
     static let pop     = Animation.spring(response: 0.28, dampingFraction: 0.78)
-    /// Closing is not opening played backwards. A spring's overshoot on the way out reads as
-    /// the panel being reluctant; a cubic ease with no bounce reads as dismissed.
-    static let close   = Animation.timingCurve(0.45, 0, 0.2, 1, duration: 0.30)
+    /// Same spring family as open, critically damped: zero overshoot so dismiss does not bounce,
+    /// without switching to a cubic that fought `shell` on the way out.
+    static let close   = Animation.spring(response: 0.45, dampingFraction: 1.0, blendDuration: 0)
 }
 
 /// Flush to the screen edge on top, rounded below — reads as part of the hardware.

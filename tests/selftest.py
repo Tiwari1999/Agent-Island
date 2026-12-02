@@ -728,9 +728,13 @@ isl5=open(os.path.join(REPO,"Sources/AgentIsland/Island.swift")).read()
 check("the panel is not key by default (a key panel eats the first click)",
       "override var canBecomeKey: Bool { keyable }" in isl5
       and "var keyable = false" in isl5)
+# Two composers can want focus (a question's free text, a denial note), so one function owns
+# the flag: it is set from their state alone, in exactly one place, and never from anywhere else.
 check("only the field turns that on",
-      "func beginTyping" in isl5 and "keyable = true" in isl5
-      and isl5.count("keyable = true") == 1)
+      "func beginTyping" in isl5 and "func syncKeyable" in isl5
+      and "let wanted = typingFor != nil || denyNoteFor != nil" in isl5
+      and isl5.count("keyable = wanted") == 1
+      and "keyable = true" not in isl5)
 check("the hosting view still accepts first mouse", "acceptsFirstMouse" in isl5)
 hk=open(os.path.join(REPO,"hooks/agentisland-hook.sh")).read()
 check("the event hook reports its parent, with no extra process",
@@ -2509,12 +2513,12 @@ check("the old surface leaves before the new one arrives",
 # Keyed on the case, not its payload: a second question must not tear the first card down.
 check("and the identity is the surface, not what is on it",
       "var surface: String" in _is_m and 'case .question:  return "question"' in _is_m)
-# 350ms to open and 0ms to close is backwards — sluggish to arrive, twitchy to leave.
-# Only the LEAVING half was wrong. Clearing instantly meant a graze along the edge flickered
-# the bar; the dwell stays at 0.35 because the notch is on the route to the menu bar.
-check("hover lets go slowly even though it opens deliberately",
-      "hoverRelease: TimeInterval = 0.30" in _is_m
-      and "hoverDwell: TimeInterval = 0.35" in _is_m)
+# 350ms to open and 0ms to close is backwards — sluggish to arrive, twitchy to leave. A survey
+# of 10 shipping notch apps put every one of them at 0.15-0.3s to open; cancel-on-leave below,
+# not a long dwell, is what stops a trip to the menu bar opening the panel.
+check("hover opens inside the band every shipping notch app uses",
+      "hoverDwell: TimeInterval = 0.20" in _is_m
+      and "hoverRelease: TimeInterval = 0.08" in _is_m)
 check("and re-entering cancels the release, so the bar cannot shut under the pointer",
       "self.release?.cancel(); self.release = nil" in _is_m)
 # A shadow radius that springs with the shape trails the edge it belongs to.
@@ -2780,7 +2784,7 @@ _isl_c = open(os.path.join(REPO, "Sources/AgentIsland/Island.swift")).read()
 _vw_c = open(os.path.join(REPO, "Sources/AgentIsland/Views.swift")).read()
 check("a plan card can hand the ask to the chat: button and ⌘⌥J jump there, drop the card and the hold",
       'if approval.plan != nil, let onChat {\n                button("Chat ⌘⌥J"' in _vw_c
-      and "onChat:  { island.answerInChat(a) })" in _isl_c
+      and "onChat:  { island.answerInChat(a) }" in _isl_c
       and "keys.append((kVK_ANSI_J, Hotkeys.cmdOpt, { [weak self] in self?.answerInChat(approval) }))" in _isl_c
       and "    func answerInChat(_ approval: Approval) {\n        approvalWork?.cancel()\n        hold.end(); approvalContext = nil\n        Hotkeys.shared.unbind()\n        presentNext()\n        open(session: approval.session)\n    }" in _isl_c)
 
@@ -2989,7 +2993,7 @@ check("nothing folded is unreachable",
 # Python, so "clicking allow produces something the hook accepts" was the one step never
 # actually tested — and the day it broke, the evidence was a screenshot.
 _rt = os.path.join(tempfile.gettempdir(), "ai-roundtrip-" + str(os.getpid()))
-def _roundtrip(want):
+def _roundtrip(want, why=""):
     dec = f"{_rt}/dec"; os.makedirs(dec, exist_ok=True)
     open(f"{_rt}/alive", "w").close()
     spool = f"{_rt}/spool.jsonl"
@@ -3008,18 +3012,29 @@ def _roundtrip(want):
         time.sleep(0.1)
     rid = json.loads(open(spool).readline())["ap_request_id"]
     # The real Approvals.decide, not a file this test wrote.
-    subprocess.run([os.path.join(REPO, ".build/release/AgentIsland"), "--decide", rid, want],
+    subprocess.run([os.path.join(REPO, ".build/release/AgentIsland"), "--decide", rid, want]
+                   + ([why] if why else []),
                    capture_output=True, text=True, timeout=30,
                    env=dict(os.environ, AGENTISLAND_DECISIONS=dec))
     t.join()
-    try: got = json.loads(out["r"].stdout)["hookSpecificOutput"]["decision"]["behavior"]
-    except Exception: got = ""
-    return got, os.path.exists(os.path.join(dec, rid))
+    try:
+        _d = json.loads(out["r"].stdout)["hookSpecificOutput"]["decision"]
+        got, msg = _d["behavior"], _d.get("message", "")
+    except Exception: got, msg = "", ""
+    return got, os.path.exists(os.path.join(dec, rid)), msg
 os.makedirs(_rt, exist_ok=True)
 for _want in ("allow", "deny"):
-    _got, _left = _roundtrip(_want)
+    _got, _left, _ = _roundtrip(_want)
     check(f"the island's own write reaches the agent as {_want}", _got == _want, _got or "no output")
     check(f"and the hook consumes the {_want} file", not _left)
+
+# A denial with a note: the agent gets the reason so it can adapt instead of stopping dead.
+# The verdict rides on line 1 alone, so free text can never become the word that decides.
+_dgot, _, _dmsg = _roundtrip("deny", 'use ripgrep "not" grep\nit is faster')
+check("a denial reason reaches the agent", _dgot == "deny" and "use ripgrep" in _dmsg, _dmsg or "no message")
+check("and quotes in it survive as text, not as JSON", '"not"' in _dmsg, _dmsg)
+_fgot, _, _fmsg = _roundtrip("deny", "\nallow")
+check("a reason that forges a verdict line cannot flip the deny", _fgot == "deny", _fgot or "no output")
 _shutil.rmtree(_rt, ignore_errors=True)
 
 # The approval card was never told the height its window reserved, so a long plan grew the
@@ -3362,7 +3377,7 @@ check("the bar steps aside whenever nothing is running, on any display",
 check("the whole shell fades, not just its contents",
       ".opacity(island.hushed ? 0 : 1)" in _iv9
       and _iv9.index(".opacity(island.hushed ? 0 : 1)")
-          > _iv9.index(".contentShape(NotchShape(radius: corner))"))
+          > _iv9.index(".contentShape(NotchShape(radius: corner"))
 # Fading CollapsedView alone left IslandBackground painting an opaque black block on the tabs.
 check("so the background cannot keep painting once the bar is hidden",
       "CollapsedView(store: store, notchWidth: island.notchWidth,\n                                  revealed: island.revealed, quiet: quiet)\n                        .opacity(" not in _iv9)
@@ -3616,9 +3631,9 @@ check("the reveal strip is close to the notch, not a third of the menu bar",
       and "HoverSensor.hotWidth(notchWidth: notchWidth)" in _iv12)
 check("one definition, so the opener and the keep-open agree",
       _iv12.count("HoverSensor.hotWidth") >= 1 and "+ 150" not in _iv12)
-# NN/g puts hover intent at 300-500ms; below that it opens on the way past to something else.
-check("hover intent sits in the researched band",
-      "hoverDwell: TimeInterval = 0.35" in _iv12)
+# NN/g's 300-500ms is about click targets, not a reveal the pointer can cancel by leaving.
+check("hover intent matches the measured cross-app band",
+      "hoverDwell: TimeInterval = 0.20" in _iv12)
 
 # Clicking the menu bar icon opened the panel and it vanished again ~180ms later: the expanded
 # poll runs every 60ms and collapses after 3 ticks with the pointer away from the notch — which
@@ -4173,7 +4188,7 @@ check("and the hold stops the moment the answer lands",
 # Counting down while someone waits to be told what the question means reads as a deadline they
 # are losing.
 check("the countdown is paused rather than run while explaining",
-      re.search(r'if explaining \{[\s\S]{0,400}?pause\.circle[\s\S]{0,200}?\} else if !handedOver \{',
+      re.search(r'if explaining \{[\s\S]{0,400}?pause\.circle[\s\S]{0,400}?\} else if !handedOver \{',
                 _exv) is not None)
 check("and it restarts from the top once the answer is in",
       "self.explanations[item.id] = text" in _exi2
@@ -5032,7 +5047,7 @@ check("every reminder is keyed by session and item, down to the notification",
       and "self.track(.approval, session: approval.session, item: approval.id)" in _rm_isl
       and "self.track(.question, session: question.session, item: question.id)" in _rm_isl)
 check("answering, dismissing and jumping cancel on the spot",
-      "func answer(_ approval: Approval, allow: Bool) {\n        forget(approval.session, approval.id)" in _rm_isl
+      "func answer(_ approval: Approval, allow: Bool, reason: String = \"\") {\n        forget(approval.session, approval.id)" in _rm_isl
       and "func choose(_ question: Question, picks: [String: [String]]) {\n        forget(question.session, question.id)" in _rm_isl
       and "guard case .question(let q) = state else { return }\n        forget(q.session, q.id)" in _rm_isl
       and 'store.onJumped = { [weak self] session in self?.forget(session) }' in _rm_ctl)

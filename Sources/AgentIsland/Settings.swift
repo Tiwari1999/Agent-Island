@@ -13,6 +13,7 @@ final class Prefs: ObservableObject {
     private static let soundDoneKey = "soundDone"
     private static let groupKey = "groupByProject"
     private static let remindKey = "remindMinutes"
+    private static let ctxCapKey = "contextCapWarn"
 
     /// Shown once. A returning user opening the panel to check on an agent does not want a
     /// greeting, and Settings has a way back to it for anyone who does.
@@ -68,6 +69,7 @@ final class Prefs: ObservableObject {
         soundDone = d.object(forKey: Self.soundDoneKey) as? Bool ?? false
         groupByProject = d.bool(forKey: Self.groupKey)
         remindMinutes = d.object(forKey: Self.remindKey) as? Double ?? 5
+        contextCapWarn = d.bool(forKey: Self.ctxCapKey)
         let t = d.double(forKey: Self.snoozeKey)
         snoozedUntil = t > 0 ? Date(timeIntervalSince1970: t) : nil
         armExpiry()
@@ -92,6 +94,16 @@ final class Prefs: ObservableObject {
     @Published var remindMinutes: Double {
         didSet { UserDefaults.standard.set(remindMinutes, forKey: Self.remindKey) }
     }
+
+    /// Off by default: a session legitimately runs to 90% and compacts, so for most people this
+    /// is a second alarm for something the ring already shows.
+    @Published var contextCapWarn: Bool {
+        didSet { UserDefaults.standard.set(contextCapWarn, forKey: Self.ctxCapKey) }
+    }
+
+    /// Warn here, not at the 90% compaction cliff: crossing 80% is the last point at which you
+    /// can still wind a task up yourself instead of having auto-compaction do it mid-thought.
+    static let contextCapPct = 80
 
     var snoozing: Bool { (snoozedUntil ?? .distantPast) > Date() }
 
@@ -161,6 +173,13 @@ struct SettingsView: View {
                     row("Group by project", note: "A worktree joins its main repo") {
                         choice("Flat", on: !prefs.groupByProject) { prefs.groupByProject = false }
                         choice("Project", on: prefs.groupByProject) { prefs.groupByProject = true }
+                    }
+                    // A dollar cap was rejected: spend is an API-list equivalence, not an invoice
+                    // (Costs.swift), so it cannot say anything true about a subscription.
+                    row("Warn at \(Prefs.contextCapPct)% context",
+                        note: "Per session, from its own status file \u{2014} auto-compaction lands at 90%") {
+                        choice("Off", on: !prefs.contextCapWarn) { prefs.contextCapWarn = false }
+                        choice("On", on: prefs.contextCapWarn, tint: Theme.amber) { prefs.contextCapWarn = true }
                     }
                 }
 

@@ -45,7 +45,9 @@ export const AgentIsland = async ({ client, directory }) => {
       if (t >= 200 && !existsSync(file + ".touched")) break
       if (existsSync(file + ".skip")) break
       if (existsSync(file) && owned(file)) {
-        const decision = readFileSync(file, "utf8").trim()
+        // Line 1 is the verdict; a denial reason may follow it. OpenCode's API carries no
+        // reason field, so the text is dropped here — but the deny itself must still land.
+        const decision = readFileSync(file, "utf8").split("\n", 1)[0].trim()
         try { unlinkSync(file) } catch {}
         if (decision !== "allow" && decision !== "deny") break
         await client.postSessionIdPermissionsPermissionId({

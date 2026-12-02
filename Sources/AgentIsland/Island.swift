@@ -111,6 +111,10 @@ final class Island: NSObject, ObservableObject {
     @Published var typed: [String: String] = [:]
     /// Which question's field is live — the only time this panel takes keyboard focus.
     @Published var typingFor: String?
+    /// The denial note being composed, and the approval it belongs to. Nil means the card
+    /// shows its plain Deny; a non-nil id means the field is open and holding keyboard focus.
+    @Published var denyNoteFor: String?
+    @Published var denyNote: String = ""
     /// Questions whose hook has gone: Claude is asking in the chat now, and the card stays
     /// as a read-only copy so the question is visible in both places rather than vanishing.
     @Published var handedOver: Set<String> = []
@@ -144,14 +148,12 @@ final class Island: NSObject, ObservableObject {
     private var approvalWork: DispatchWorkItem?
     private var questionWork: DispatchWorkItem?
     private var dwell: DispatchWorkItem?
-    /// NN/g puts the hover-intent threshold at 300-500ms; 0ms opened the panel on every trip
-    /// to the menu bar, which is the top complaint across every shipping notch app. 180ms was
-    /// still under that band and opened on the way past to something else, so it sits in it now.
-    private static let hoverDwell: TimeInterval = 0.35
-    /// Leaving is not a decision the way arriving is. Holding the reveal briefly means a
-    /// graze along the edge, or a pointer clipping the corner on its way somewhere else,
-    /// does not flicker the bar open and shut.
-    private static let hoverRelease: TimeInterval = 0.30
+    /// Shipping notch apps land hover intent in the 0.15–0.3s band. 0.35 came from click-target
+    /// research that does not apply to a cancellable reveal — too sticky for a graze past.
+    private static let hoverDwell: TimeInterval = 0.20
+    /// Release is shorter than dwell on purpose: once shown, the bar should tuck away as soon as
+    /// the pointer leaves, without the flicker-suppression lag that made 0.30 feel stuck open.
+    private static let hoverRelease: TimeInterval = 0.08
     private var release: DispatchWorkItem?
     private var outsideTicks = 0
     /// Opened by a click (menu bar, console back) rather than by hover. Pointer distance
@@ -487,6 +489,9 @@ final class Island: NSObject, ObservableObject {
         let big = a.plan != nil || approvalContext != nil
         // A savable rule brings a third button and its preview line, so the small card grows.
         if !big, a.rule != nil { return CGSize(width: 680, height: 66) }
+        // An edit summary is worth reading before approving a write, so the compact card
+        // reserves its rows here rather than letting the stack outgrow the shell.
+        if !big, a.edit != nil { return CGSize(width: 560, height: 46 + ApprovalCard.summaryHeight(a)) }
         return CGSize(width: big ? 640 : 560, height: big ? 300 : 46)
     }
 
@@ -747,6 +752,9 @@ final class Island: NSObject, ObservableObject {
     /// Show the next thing still worth answering. Questions outrank approvals: an agent asking a
     /// question is blocked outright, while a tool approval can still fall back to the terminal.
     private func presentNext() {
+        // Every route off an approval card funnels here, so closing the note once here is what
+        // keeps a dropped or timed-out card from leaving the panel holding keyboard focus.
+        endDenyNote()
         let now = Date()
         // Dropping a queued ask without clearing its mark left the hook waiting out its whole
         // ceiling for a card that is never coming. Release first, then forget it.
@@ -824,6 +832,7 @@ final class Island: NSObject, ObservableObject {
         // had already gone — the allow went nowhere and nothing said so. Holding it open costs
         // nothing: the hook has its own 5 minute ceiling, and the drop below releases the mark.
         hold.begin(id: approval.id)
+        endDenyNote()   // a new card replacing this one must not inherit its half-typed note
         var keys: [(key: Int, mods: Int, action: () -> Void)] = [
             (kVK_ANSI_A, Hotkeys.cmdOpt, { [weak self] in self?.answer(approval, allow: true) }),
             (kVK_ANSI_D, Hotkeys.cmdOpt, { [weak self] in self?.answer(approval, allow: false) }),
@@ -1207,15 +1216,40 @@ final class Island: NSObject, ObservableObject {
         guard typingFor != key else { return }
         if case .question(let q) = state { markInteraction(q.id) }
         typingFor = key
-        window?.keyable = true
-        window?.makeKeyAndOrderFront(nil)
+        syncKeyable()
     }
 
     func endTyping() {
         guard typingFor != nil else { return }
         typingFor = nil
-        window?.keyable = false
-        NSApp.deactivate()          // hand focus back to whatever had it
+        syncKeyable()               // hand focus back unless the deny note still wants it
+    }
+
+    /// Opening the note re-stamps the hook's engagement mark: composing a sentence takes longer
+    /// than the card's plain grace, and an answer that arrives after the hook gave up is lost.
+    func beginDenyNote(_ approval: Approval) {
+        markInteraction(approval.id)
+        if denyNoteFor != approval.id { denyNote = "" }
+        denyNoteFor = approval.id
+        // Re-arm unconditionally: a card that was queued behind a question comes back with the
+        // field still open but the panel no longer key, and an early return left it untypable.
+        syncKeyable()
+    }
+
+    func endDenyNote() {
+        guard denyNoteFor != nil else { return }
+        denyNoteFor = nil
+        denyNote = ""
+        syncKeyable()
+    }
+
+    /// One place decides whether the panel holds keyboard focus, because two independent
+    /// composers can want it and either clearing it blindly stole the other's field.
+    func syncKeyable() {
+        let wanted = typingFor != nil || denyNoteFor != nil
+        guard window?.keyable != wanted else { return }
+        window?.keyable = wanted
+        if wanted { window?.makeKeyAndOrderFront(nil) } else { NSApp.deactivate() }
     }
 
     func choose(_ question: Question, picks: [String: [String]]) {
@@ -1285,12 +1319,13 @@ final class Island: NSObject, ObservableObject {
         open(session: approval.session)
     }
 
-    func answer(_ approval: Approval, allow: Bool) {
+    func answer(_ approval: Approval, allow: Bool, reason: String = "") {
         forget(approval.session, approval.id)
         approvalWork?.cancel()
         hold.end(); approvalContext = nil
         Hotkeys.shared.unbind()
-        Approvals.decide(approval, allow: allow)
+        endDenyNote()
+        Approvals.decide(approval, allow: allow, reason: reason)
         // The question card has always confirmed its answer was collected; the approval card
         // never did, so an allow that arrived after its hook had gone closed the card and left
         // the user believing the tool was running. The hook deletes the file the instant it
@@ -1509,10 +1544,16 @@ private struct RootView: View {
         }
     }
 
+    /// Collapsed stays at the hardware flare; open states widen it so the panel reads as grown
+    /// out of the notch. Same transaction as `corner` — no separate .animation().
+    private var topCorner: CGFloat {
+        island.state == .collapsed ? 6 : 19
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                IslandBackground(corner: corner, inset: bottomInset)
+                IslandBackground(corner: corner, topRadius: topCorner, inset: bottomInset)
 
                 Group {
                 switch island.state {
@@ -1537,7 +1578,12 @@ private struct RootView: View {
                         onAllow: { island.answer(a, allow: true) },
                         onAlways: { island.alwaysAllow(a) },
                         onDeny:  { island.answer(a, allow: false) },
-                        onChat:  { island.answerInChat(a) })
+                        onChat:  { island.answerInChat(a) },
+                        noteOpen: island.denyNoteFor == a.id,
+                        note: island.denyNote,
+                        onNote: { island.denyNote = $0 },
+                        onBeginNote: { island.beginDenyNote(a) },
+                        onDenyWithNote: { island.answer(a, allow: false, reason: island.denyNote) })
                         .frame(maxHeight: island.approvalSize(a).height, alignment: .bottom)
                         .padding(.bottom, 6)
                 case .question(let q):
@@ -1603,7 +1649,7 @@ private struct RootView: View {
             }
             .frame(width: shellWidth, height: shellHeight)
             .offset(x: shellOffsetX)
-            .contentShape(NotchShape(radius: corner))
+            .contentShape(NotchShape(radius: corner, topRadius: topCorner))
             // The whole shell, not just its contents: fading the bar's text while the shape
             // kept painting left an opaque black block sitting on the tab strip.
             .opacity(island.hushed ? 0 : 1)

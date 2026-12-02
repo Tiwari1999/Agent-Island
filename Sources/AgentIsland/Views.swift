@@ -132,7 +132,9 @@ struct CollapsedView: View {
                     HStack(spacing: 3) {
                         Image(systemName: "bell.fill")
                             .font(.system(size: 9)).foregroundColor(Theme.waiting)
-                            .symbolEffect(.bounce, value: store.waitingCount)
+                            // A bell that jumps on every new ask is the one animation a reader
+                            // who asked for less motion cannot look away from.
+                            .symbolEffect(.bounce, value: reduceMotion ? 0 : store.waitingCount)
                         Text("\(store.waitingCount)")
                             .font(Theme.label(Type.small)).foregroundColor(Theme.waiting)
                             .contentTransition(.numericText(value: Double(store.waitingCount)))
@@ -192,6 +194,37 @@ struct PeekView: View {
     }
 }
 
+/// The row's whole VoiceOver story, in its own modifier: chained inline onto a body this large
+/// it defeats the type-checker, and the row's chips are all a tap away from something.
+private struct RowVoice: ViewModifier {
+    let row: AgentRow
+    let label: String
+    let value: String
+    let onJump: () -> Void
+    let onConsole: (() -> Void)?
+    let onAnswer: (() -> Void)?
+    let onPlan: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        var v = AnyView(content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityValue(value))
+        if row.canJump {
+            v = AnyView(v
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Jumps to this session in \(row.terminal)")
+                .accessibilityAction(.default, onJump))
+        }
+        // Named actions, not child elements: the row is one stop, so the chevron and the
+        // answer/plan chips would otherwise be unreachable once the children are ignored.
+        if let onAnswer { v = AnyView(v.accessibilityAction(named: "Answer question", onAnswer)) }
+        if let onPlan { v = AnyView(v.accessibilityAction(named: "Review plan", onPlan)) }
+        if let onConsole { v = AnyView(v.accessibilityAction(named: "Open console", onConsole)) }
+        return v
+    }
+}
+
 struct AgentRowView: View {
     static let height: CGFloat = 64
 
@@ -209,6 +242,11 @@ struct AgentRowView: View {
     @ViewState private var glow: CGFloat = 0
     @ViewState private var played: Date?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Observed, not read once: the Settings toggle has to land on rows already on screen.
+    @ObservedObject private var prefs = Prefs.shared
+
+    /// SEAM: a quota cap would OR its own flag in here, and every pixel below is already written.
+    private var capWarn: Bool { prefs.contextCapWarn && row.contextCapped }
 
     /// "Claude · Fable 5 · Warp", with a ⇅ host prefix when the session is remote.
     private var identity: String {
@@ -333,6 +371,19 @@ struct AgentRowView: View {
                             Text("\(c)%").font(Theme.mono(Type.micro))
                         }
                         .foregroundColor(c >= 90 ? Theme.failed : c >= 75 ? Theme.amber : Theme.muted)
+                        // The ring is a gauge you watch; the cap is a line you asked to be told
+                        // about, so it says the word rather than only shading the same ring.
+                        if capWarn {
+                            HStack(spacing: 3) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 9))
+                                Text("near full").font(Theme.mono(Type.micro))
+                            }
+                            .foregroundColor(Theme.amber)
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .background(Capsule().fill(Theme.amber.opacity(0.14)))
+                            .help("context is past \(Prefs.contextCapPct)% \u{2014} wind this task up before auto-compaction")
+                        }
                     }
                     Text(row.ago).font(Theme.mono(Type.small)).foregroundColor(Theme.faint)
                     Image(systemName: row.isBackground
@@ -399,6 +450,35 @@ struct AgentRowView: View {
               : row.isBackground ? "Background session — opens a tab, attach command copied"
               : row.precise ? "Jump to this session in \(row.terminal)"
               : "Raise \(row.terminal) — it exposes no per-tab focus API")
+        // One announcement per row: read as nine separate elements, a glanceable row becomes
+        // nine swipes, and the chips only mean anything next to the name they qualify.
+        .modifier(RowVoice(row: row, label: a11yLabel, value: a11yValue,
+                           onJump: onJump, onConsole: onConsole,
+                           onAnswer: onAnswer, onPlan: onPlan))
+    }
+
+    /// Who this row is. Kept to identity so the status can change without re-reading the name.
+    private var a11yLabel: String {
+        var s = "\(row.agent.project), \(row.displayName)"
+        if let g = row.git { s += ", branch \(g.chip)" }
+        return s + ", \(identity)"
+    }
+
+    /// What it is doing, in the order the eye takes the row: state, then the detail, then age.
+    private var a11yValue: String {
+        var parts: [String] = []
+        if let why = row.died { parts.append("died, \(why)") }
+        else if row.waiting { parts.append("waiting for your input") }
+        else if row.isWorking { parts.append("working") }
+        else if row.justCompleted { parts.append("completed") }
+        else { parts.append("idle") }
+        if row.dormantBlocked, let q = row.blockedQuestion { parts.append("blocked, \(q)") }
+        else if let t = row.tasks?.current ?? row.activity { parts.append(t) }
+        if let t = row.tool { parts.append("running \(t)") }
+        if let c = row.contextPct { parts.append("context \(c) percent\(capWarn ? ", near full" : "")") }
+        if let p = row.lastPrompt, !p.isEmpty { parts.append("you said, \(p)") }
+        parts.append(row.ago)
+        return parts.joined(separator: ", ")
     }
 
     private func chip(_ text: String, _ color: Color) -> some View {
@@ -439,7 +519,10 @@ struct PanelView: View {
     @ViewState private var hooksReady = Setup.hooksInstalled()
     @ViewState private var installing = false
     @ViewState private var showAllIdle = false
+    /// Flip on appear so each row can take a delayed shell spring instead of landing together.
+    @ViewState private var rowsLanded = false
     @ObservedObject private var prefs = Prefs.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// A week of finished sessions buried the handful that are live: 44 rows on first open, 23
     /// of them with no process left. Everything that is running, blocked or wants an answer is
@@ -497,6 +580,11 @@ struct PanelView: View {
                 if store.workingCount > 0 { pill("\(store.workingCount) working", Theme.working) }
                 if store.waitingCount > 0 { pill("\(store.waitingCount) waiting", Theme.waiting) }
                 if store.blockedCount > 0 { pill("\(store.blockedCount) blocked", Theme.faint) }
+                // Amber is reserved for pressure against a limit (Theme.swift), which is exactly
+                // what this is — and the per-row ring says which session it is.
+                if store.cappedCount > 0 {
+                    pill("\(store.cappedCount) near full", Theme.amber)
+                }
                 Text("\(store.rows.count)").font(Theme.mono(Type.small)).foregroundColor(Theme.faint)
             }
             .padding(.horizontal, 14)
@@ -552,7 +640,13 @@ struct PanelView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .padding(.leading, 6).padding(.top, 2)
                             }
-                            ForEach(group.items) { row in rowView(row) }
+                            ForEach(Array(group.items.enumerated()), id: \.element.id) { i, row in
+                                rowView(row)
+                                    .opacity(rowsLanded || reduceMotion ? 1 : 0)
+                                    .animation(
+                                        Motion.shell.delay(reduceMotion ? 0 : min(Double(i) * 0.04, 0.24)),
+                                        value: rowsLanded)
+                            }
                         }
                         if !showAllIdle, store.rows.count > visibleRows.count {
                             Text("\(store.rows.count - visibleRows.count) more stopped sessions")
@@ -564,6 +658,7 @@ struct PanelView: View {
                         }
                     }
                     .padding(.horizontal, 8).padding(.vertical, PanelView.listPadding)
+                    .onAppear { rowsLanded = true }
                 }
                 .frame(height: PanelView.listHeight)
                 .scrollIndicators(.never)
@@ -735,14 +830,57 @@ struct ApprovalCard: View {
     var onAlways: (() -> Void)? = nil
     let onDeny: () -> Void
     var onChat: (() -> Void)? = nil
+    /// Non-nil only while this card's note field is open; the text and its submit live with the
+    /// island so the field survives the re-renders a typed character causes.
+    var noteOpen: Bool = false
+    var note: String = ""
+    var onNote: ((String) -> Void)? = nil
+    var onBeginNote: (() -> Void)? = nil
+    var onDenyWithNote: (() -> Void)? = nil
     @ViewState private var hoverAllow = false
     @ViewState private var hoverChat = false
     @ViewState private var hoverAlways = false
     @ViewState private var hoverDeny = false
+    @ViewState private var hoverNote = false
+    @FocusState private var writingNote: Bool
+    /// Capped like the question composer's field so a long reason scrolls inside the card
+    /// instead of growing it past the shell the card is bottom-aligned in.
+    static let noteLines = 3
+
+    /// Extra height the compact shell reserves for the edit summary + up to three preview rows
+    /// so the card does not outgrow what `Island.approvalSize` already sized for.
+    static func summaryHeight(_ a: Approval) -> CGFloat {
+        guard let edit = a.edit else { return 0 }
+        return 18 + CGFloat(EditDiff.preview(edit, limit: 3).count) * 14
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             header
+            // Sits under the buttons rather than above them: the card is bottom-aligned, so
+            // anything that grows above Allow and Deny pushes them off the top of the shell.
+            if noteOpen {
+                HStack(spacing: 8) {
+                    Text("why")
+                        .font(Theme.mono(Type.micro)).foregroundColor(Theme.faint).kerning(0.8)
+                    TextField("", text: Binding(get: { note }, set: { onNote?($0) }), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(Theme.mono(Type.small)).foregroundColor(Theme.text)
+                        .lineLimit(1...Self.noteLines)
+                        .focused($writingNote)
+                        .onAppear { writingNote = true }
+                        .onSubmit { onDenyWithNote?() }
+                        .accessibilityLabel("Reason for denying")
+                    Text("⏎ to deny")
+                        .font(Theme.label(Type.micro)).foregroundColor(Theme.faint)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Theme.failed.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(Theme.failed.opacity(0.28)))
+                .padding(.horizontal, 14).padding(.top, 6)
+            }
             // The exact rule is on screen before the button is, so nobody saves one unseen.
             if let rule = approval.rule, onAlways != nil {
                 Text("always allow saves: \(rule.preview)")
@@ -750,6 +888,9 @@ struct ApprovalCard: View {
                     .lineLimit(1).truncationMode(.middle)
                     .padding(.horizontal, 14).padding(.top, 5)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    // Truncated on screen; the rule is the whole point of the Always button.
+                    .accessibilityLabel("Always allow would save the rule")
+                    .accessibilityValue(rule.preview)
             }
             // A plan is reviewed where it is approved — switching to the terminal to read it
             // defeats the point of answering from the notch.
@@ -773,6 +914,11 @@ struct ApprovalCard: View {
                                         .foregroundColor(Theme.failed)
                                 }
                             }
+                            // Red capsules are the warning; without the word "risk" the colour
+                            // is the only thing carrying it, and that reaches nobody here.
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("Risks")
+                            .accessibilityValue(ctx.risks.joined(separator: ", "))
                         }
                         if let why = ctx.why {
                             section("WHY — the agent's last words") {
@@ -831,6 +977,11 @@ struct ApprovalCard: View {
                     .font(Theme.mono(Type.small)).foregroundColor(Theme.muted)
                     .lineLimit(1).truncationMode(.middle)
             }
+            // The ask is one sentence, not three elements — and the detail is truncated on
+            // screen, so VoiceOver reads the whole thing where the eye cannot.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(agentName) is asking to run \(approval.tool)")
+            .accessibilityValue(approval.detail)
             Spacer(minLength: 8)
             if approval.plan == nil, context == nil, let onExpand {
                 Text("context ⌘⌥E")
@@ -839,10 +990,26 @@ struct ApprovalCard: View {
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.raised))
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onExpand)
+                    .accessibilityLabel("Show context")
+                    .accessibilityHint("Command Option E. Reads why the agent is asking")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default, onExpand)
             }
             // The chat's own prompt has choices the card lacks (auto-accept edits, keep planning with feedback).
             if approval.plan != nil, let onChat {
                 button("Chat ⌘⌥J", Theme.muted, hoverChat, onChat) { hoverChat = $0 }
+            }
+            if !noteOpen, onBeginNote != nil {
+                Text("note")
+                    .font(Theme.label(Type.body)).foregroundColor(hoverNote ? Theme.bg : Theme.muted)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(hoverNote ? Theme.muted : Theme.raised))
+                    .contentShape(Rectangle())
+                    .onHover { h in withAnimation(Motion.hover) { hoverNote = h } }
+                    .onTapGesture { onBeginNote?() }
+                    .accessibilityLabel("Deny with a reason")
+                    .accessibilityAddTraits(.isButton)
             }
             button("Deny ⌘⌥D", Theme.failed, hoverDeny, onDeny) { hoverDeny = $0 }
             if approval.rule != nil, let onAlways {
@@ -866,6 +1033,66 @@ struct ApprovalCard: View {
             .contentShape(Rectangle())
             .onHover { h in withAnimation(Motion.hover) { hover(h) } }
             .onTapGesture(perform: act)
+            // The chord in the title is read as symbol soup; it belongs in the hint, not the name.
+            .accessibilityLabel(Self.spoken(title).name)
+            .accessibilityHint(Self.spoken(title).chord)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, act)
+    }
+
+    /// "Deny ⌘⌥D" → ("Deny", "Command Option D"). The glyphs are the only thing a reader
+    /// cannot sound out, and they are the part that is not the button's name.
+    static func spoken(_ title: String) -> (name: String, chord: String) {
+        let parts = title.split(separator: " ")
+        guard let last = parts.last, last.contains("⌘") || last.contains("⌥") else {
+            return (title, "")
+        }
+        let words = ["⌘": "Command ", "⌥": "Option ", "⇧": "Shift ", "⌃": "Control "]
+        let chord = last.map { words[String($0)] ?? String($0) }.joined()
+        return (parts.dropLast().joined(separator: " "), chord.trimmingCharacters(in: .whitespaces))
+    }
+}
+
+/// One option, spoken. Its own modifier for the same reason as the row's: inline, the chain
+/// pushes an already-large body past what the type-checker will finish.
+private struct OptionVoice: ViewModifier {
+    let index: Int
+    let label: String
+    let value: String
+    let chosen: Bool
+    let multi: Bool
+    let handedOver: Bool
+    let onPick: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Option \(index + 1), \(label)")
+            .accessibilityValue(value)
+            .accessibilityAddTraits(chosen ? [.isButton, .isSelected] : .isButton)
+            .accessibilityHint(handedOver ? "The chat owns this question now"
+                               : multi ? "Toggles this choice" : "Chooses this answer")
+            .accessibilityAction(.default, onPick)
+    }
+}
+
+/// The free-text row speaks as one button only while it is at rest; once typing starts the
+/// TextField inside owns the element, or the text cursor goes with the grouping.
+private struct ComposeVoice: ViewModifier {
+    let typing: Bool
+    let typed: String
+    let onBeginType: () -> Void
+
+    func body(content: Content) -> some View {
+        if typing { content } else {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Type your own answer")
+                .accessibilityValue(typed.isEmpty ? "empty" : typed)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint("Opens a field for an answer of your own")
+                .accessibilityAction(.default, onBeginType)
+        }
     }
 }
 
@@ -964,6 +1191,7 @@ struct QuestionCard: View {
                     .font(Theme.mono(Type.micro)).foregroundColor(Theme.waiting)
                     .padding(.horizontal, 5).padding(.vertical, 1.5)
                     .background(Capsule().fill(Theme.waiting.opacity(0.14)))
+                    .accessibilityLabel("Topic, \(item.header)")
             }
             Spacer(minLength: 6)
             // Not every ask is legible to the person being asked. This costs a headless call of
@@ -981,6 +1209,11 @@ struct QuestionCard: View {
                 .fixedSize()
                 .contentShape(Capsule())
                 .onTapGesture { if !explaining { onExplain() } }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(explaining ? "Explaining this question" : "Explain this question")
+                .accessibilityAddTraits(explaining ? [] : .isButton)
+                .accessibilityHint(explaining ? "" : "Asks a fresh agent to put the question in plain words")
+                .accessibilityAction(.default) { if !explaining { onExplain() } }
             }
             if explaining {
                 // Counting down while the reader waits to be told what the question means reads
@@ -990,6 +1223,8 @@ struct QuestionCard: View {
                     Text("held").font(Theme.mono(Type.small))
                 }
                 .foregroundColor(Theme.faint)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Timer held while the explanation is fetched")
             } else if !handedOver {
                 // Time left before the question hands to the chat. Any interaction resets it;
                 // let it run out and the card becomes a read-only copy of the chat picker.
@@ -1001,6 +1236,11 @@ struct QuestionCard: View {
                         Text("\(left)s").font(Theme.mono(Type.small)).monospacedDigit()
                     }
                     .foregroundColor(left <= 10 ? Theme.amber : Theme.faint)
+                    // Labelled but deliberately not a live region: this ticks every second, and
+                    // announcing each tick would talk over the question being read.
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Time left before this hands to the chat")
+                    .accessibilityValue("\(left) seconds")
                 }
             }
             // How many questions there are, before you answer the first one.
@@ -1020,6 +1260,11 @@ struct QuestionCard: View {
                                 .padding(4)
                                 .contentShape(Rectangle())
                                 .onTapGesture { onStep(i) }
+                                // A bare 6pt circle says nothing at all without this.
+                                .accessibilityLabel("Question \(i + 1) of \(question.items.count)")
+                                .accessibilityValue(done(i) ? "answered" : "not answered")
+                                .accessibilityAddTraits(i == step ? [.isButton, .isSelected] : .isButton)
+                                .accessibilityAction(.default) { onStep(i) }
                         }
                     }
                     Text("\(step + 1) of \(question.items.count)")
@@ -1053,6 +1298,10 @@ struct QuestionCard: View {
         }
         .padding(.horizontal, 9).padding(.vertical, 7)
         .padding(.horizontal, 16)
+        // A lightbulb glyph beside prose is not self-describing; name what the prose is.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(explanation == nil ? "Reading the question" : "What this question means")
+        .accessibilityValue(explanation.map { Explain.split($0).lead } ?? "")
     }
 
     private var explainedOptions: [Int: String] {
@@ -1065,6 +1314,11 @@ struct QuestionCard: View {
             Text(item.text)
                 .font(Theme.name(Type.title)).foregroundColor(Theme.text)
                 .fixedSize(horizontal: false, vertical: true)
+                // Says it is the ask, and how many ways there are out, before the options.
+                .accessibilityLabel("Question. \(item.text)")
+                .accessibilityHint(item.multi
+                                   ? "Pick any number of the \(item.options.prefix(4).count) options below"
+                                   : "Pick one of the \(item.options.prefix(4).count) options below")
 
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(Array(item.options.prefix(4).enumerated()), id: \.offset) { i, opt in
@@ -1111,11 +1365,25 @@ struct QuestionCard: View {
                     .contentShape(Rectangle())
                     .onHover { h in withAnimation(Motion.hover) { hot = h ? opt.label : nil } }
                     .onTapGesture { if !handedOver { onPick(opt.label) } }
+                    // Chosen is carried by a wash and a hairline only, so .isSelected is the
+                    // sole thing that tells a listener what is already picked.
+                    .modifier(OptionVoice(
+                        index: i, label: opt.label,
+                        value: Self.optionValue(opt.detail, explainedOptions[i + 1]),
+                        chosen: on, multi: item.multi, handedOver: handedOver,
+                        onPick: { if !handedOver { onPick(opt.label) } }))
                 }
             }
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// The option's reasoning and, when it was asked for, what picking it would mean. On screen
+    /// the detail is clamped to three lines; spoken, there is no reason to clamp it.
+    static func optionValue(_ detail: String, _ why: String?) -> String {
+        [detail, why.map { "what this means, \($0)" }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ". ")
     }
 
     /// Typing beats hunting for the option that almost fits, and Claude's own picker offers it,
@@ -1141,6 +1409,10 @@ struct QuestionCard: View {
                     .focused($writing)
                     .onAppear { writing = true }
                     .onSubmit { isLast ? onSubmit() : onConfirm() }
+                    // The field keeps its own element: grouping it away would take the text
+                    // cursor with it, so only the resting state below is grouped.
+                    .accessibilityLabel("Your own answer")
+                    .accessibilityHint(isLast ? "Return submits" : "Return moves to the next question")
             } else {
                 Text(on ? text : "or type your own answer")
                     .font(Theme.label(Type.title))
@@ -1156,6 +1428,7 @@ struct QuestionCard: View {
             .stroke(on || typing ? Theme.waiting.opacity(0.28) : Theme.hairline.opacity(0.6)))
         .contentShape(Rectangle())
         .onTapGesture { onBeginType() }
+        .modifier(ComposeVoice(typing: typing, typed: text, onBeginType: onBeginType))
     }
 
     private var preview: some View {
@@ -1177,6 +1450,11 @@ struct QuestionCard: View {
         .overlay(alignment: .leading) {
             Rectangle().fill(text.isEmpty ? Color.clear : Theme.hairline).frame(width: 1)
         }
+        // The column is always laid out, so an empty one must not become a stop that says nothing.
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(text.isEmpty)
+        .accessibilityLabel("Preview of the focused option")
+        .accessibilityValue(text)
     }
 
     /// Always visible, because a card with no button reads as a card with nothing to do — and
@@ -1190,6 +1468,7 @@ struct QuestionCard: View {
                 // places, but it is a copy — the only thing left to do here is go there.
                 Text("waiting for your answer in the chat")
                     .font(Theme.mono(Type.small)).foregroundColor(Theme.waiting)
+                    .accessibilityLabel("This card is now a copy. The chat is waiting for your answer")
                 Spacer(minLength: 0)
                 Text("go to the chat")
                     .font(Theme.mono(Type.small)).foregroundColor(Theme.text)
@@ -1197,12 +1476,22 @@ struct QuestionCard: View {
                     .background(Capsule().stroke(Theme.hairline))
                     .contentShape(Capsule())
                     .onTapGesture(perform: onJump)
+                    .accessibilityLabel("Go to the chat")
+                    .accessibilityHint("The chat owns this question; answer it there")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction(.default, onJump)
             } else {
             Text(typing ? (isLast ? (allAnswered ? "⏎ to submit" : "⏎ for what is missing")
                                   : "⏎ for the next question")
                         : item.multi ? "\(chosen.count) selected · ⌘⌥1–4 toggles"
                                      : "⌘⌥1–4 to choose")
                 .font(Theme.mono(Type.small)).foregroundColor(Theme.faint)
+                // "⏎" and "⌘⌥1–4" are glyphs a screen reader cannot sound out.
+                .accessibilityLabel(typing
+                    ? (isLast ? (allAnswered ? "Return to submit" : "Return shows what is missing")
+                              : "Return for the next question")
+                    : item.multi ? "\(chosen.count) selected. Command Option 1 through 4 toggles"
+                                 : "Command Option 1 through 4 to choose")
             // The way OUT, not a way to answer — and it is one-way: the hook is released and
             // the card cannot take the answer back. As an outlined capsule it was the
             // brightest control on a card nobody had answered yet, because submit sits at
@@ -1213,6 +1502,11 @@ struct QuestionCard: View {
                 .font(Theme.mono(Type.small)).foregroundColor(Theme.faint)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onJump)
+                // One-way and unrecoverable, so the hint says so before it is activated.
+                .accessibilityLabel("Answer in chat instead")
+                .accessibilityHint("Hands the question to the chat. This cannot be undone")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction(.default, onJump)
             Spacer(minLength: 0)
             if question.items.count > 1 {
                 Text("\(doneCount) of \(question.items.count) answered")
@@ -1221,11 +1515,19 @@ struct QuestionCard: View {
             }
             if !last {
                 button("next", filled: false, on: answered, action: onConfirm)
+                    .accessibilityHint(answered ? "Moves to the next question"
+                                       : "Answer this question first")
             }
             // Always present, never automatic: nothing is sent until this is pressed, and it
             // stays inert until every question in the ask has an answer.
             button("submit", filled: true, on: true, action: onSubmit)
                 .opacity(allAnswered ? 1 : 0.55)
+                // The 0.55 wash is the only sign it will not send yet, and opacity says
+                // nothing out loud — so the value carries what is still missing.
+                .accessibilityValue(allAnswered ? "ready"
+                                    : "\(doneCount) of \(question.items.count) answered")
+                .accessibilityHint(allAnswered ? "Sends your answers"
+                                   : "Every question needs an answer before this sends")
             }
         }
         .padding(.horizontal, 16)
@@ -1241,6 +1543,9 @@ struct QuestionCard: View {
             .overlay(Capsule().stroke(on && !filled ? Theme.hairline : Color.clear))
             .contentShape(Capsule())
             .onTapGesture { if on { action() } }
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default) { if on { action() } }
     }
 }
 

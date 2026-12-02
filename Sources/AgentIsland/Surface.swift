@@ -37,10 +37,12 @@ enum Sleek {
 struct IslandBackground: View {
     @ObservedObject private var surfaces = Surfaces.shared
     let corner: CGFloat
+    /// Concave flare into the menu bar; springs with the shell so the silhouette is one morph.
+    var topRadius: CGFloat = 6
     /// Empty space below the content. The fade may not exceed it, or text renders over desktop.
     var inset: CGFloat = 6
 
-    private var shape: NotchShape { NotchShape(radius: corner) }
+    private var shape: NotchShape { NotchShape(radius: corner, topRadius: topRadius) }
 
     var body: some View {
         ZStack {

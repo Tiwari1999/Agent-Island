@@ -15,6 +15,9 @@ struct Approval: Identifiable, Equatable {
     var plan: String?         // full Markdown when the ask is ExitPlanMode
     var cwd: String?          // where the session runs, for reading its transcript
     var fullInput: String?    // the complete ask, untruncated — a heredoc is unreviewable at one line
+    /// The edit's own before/after text, which `fullInput` cannot carry: `fullText` drops
+    /// old_string, and it doubles as `callKey`, so widening it would break the dedupe match.
+    var edit: EditInput?
     var rule: AlwaysRule?     // what "Always allow" would save; nil means the card offers no such thing
     var callKey = ""          // tool + full input: a PostToolUse with the same key means it was answered elsewhere
     /// Its hook (`ap-<pid>-<ts>`) has exited: Esc in the terminal kills it, and so does its timeout.
@@ -349,6 +352,7 @@ final class HookStream: ObservableObject {
                     plan: plan,
                     cwd: payload["cwd"] as? String,
                     fullInput: Self.fullText(tool: tool, input: payload["tool_input"]),
+                    edit: EditInput.from(tool: tool, input: payload["tool_input"]),
                     rule: AlwaysAllow.rule(tool: tool, input: payload["tool_input"] as? [String: Any],
                                            cwd: payload["cwd"] as? String),
                     callKey: Self.callKey(tool: tool, input: payload["tool_input"]))

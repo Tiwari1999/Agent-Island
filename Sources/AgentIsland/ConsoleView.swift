@@ -74,6 +74,14 @@ struct ConsoleView: View {
             .contentShape(Rectangle())
             .onTapGesture { if !typing { onBeginType?() } }
             .onChange(of: typingFor) { _, v in if v == nil { writing = false } }
+            // Only at rest: while typing the TextField inside must keep the element, or the
+            // grouping takes the text cursor with it.
+            .accessibilityElement(children: typing ? .contain : .ignore)
+            .accessibilityLabel(typing ? "" : "Reply to \(row.displayName)")
+            .accessibilityValue(typing ? "" : draft)
+            .accessibilityAddTraits(typing ? [] : .isButton)
+            .accessibilityHint(typing ? "" : delivery(row).placeholder(row.displayName))
+            .accessibilityAction(.default) { if !typing { onBeginType?() } }
         }
     }
 
@@ -171,6 +179,12 @@ struct ConsoleView: View {
             .background(Capsule().stroke(Theme.hairline))
             .contentShape(Capsule())
             .onTapGesture(perform: action)
+            // "⌘⌥K" is the whole label on one of these, and it reads as glyph soup.
+            .accessibilityLabel(ApprovalCard.spoken(t).name.isEmpty
+                                ? "Close" : ApprovalCard.spoken(t).name)
+            .accessibilityHint(ApprovalCard.spoken(t).chord)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction(.default, action)
     }
 
     @ViewBuilder

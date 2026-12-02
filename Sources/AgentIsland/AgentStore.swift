@@ -92,6 +92,13 @@ struct AgentRow: Identifiable {
     var displayName: String { aiTitle ?? agent.label }
     /// Context pressure — the compaction cliff is at 90%.
     var contextPct: Int? { agent.contextPctOverride ?? status?.contextPct }
+
+    /// Live sessions only: a stopped chat at 95% has nothing left to wind up, so warning about
+    /// it is noise on a row nobody can act on. SEAM: a 5-hour quota cap ORs in here and inherits
+    /// this gate plus the whole warning UI.
+    var contextCapped: Bool {
+        agent.pid != nil && (contextPct ?? 0) >= Prefs.contextCapPct
+    }
     /// Where this session runs, for the row's context chip.
     var terminal: String { host.name }
 
@@ -239,6 +246,10 @@ final class AgentStore: ObservableObject {
     var workingCount: Int { rows.filter { $0.isWorking }.count }
     var waitingCount: Int { rows.filter { $0.waiting }.count }
     var blockedCount: Int { rows.filter { $0.dormantBlocked }.count }
+    /// Defers to the row's own predicate so the header pill and the row chip cannot disagree.
+    var cappedCount: Int {
+        Prefs.shared.contextCapWarn ? rows.filter { $0.contextCapped }.count : 0
+    }
 
     func start() {
         hooks.start()

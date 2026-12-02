@@ -58,9 +58,12 @@ struct AgentIslandApp {
         // something the hook accepts" was the one step never actually tested.
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--decide"), args.count > i + 2 {
+            // A fourth argument is the denial reason, so the suite exercises the real writer
+            // rather than a file it composed itself.
+            let why = args.count > i + 3 ? args[i + 3] : ""
             Approvals.decide(Approval(id: args[i + 1], session: "s", tool: "Bash",
                                       detail: "", deadline: Date().addingTimeInterval(60)),
-                             allow: args[i + 2] == "allow")
+                             allow: args[i + 2] == "allow", reason: why)
             exit(0)
         }
         // Same path the Settings button takes, so what ships in an issue can be checked here.
