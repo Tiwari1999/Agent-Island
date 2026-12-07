@@ -1,7 +1,7 @@
 # Template for the Tiwari1999/homebrew-tap repo; scripts/release.sh fills version and sha256.
 cask "agent-island" do
   version "0.5.12"
-  sha256 "56d0922987dddaa20c48a3a2f3d19101909e174423d185ca2e2b60543f0ae767"
+  sha256 "529ad8f26ed615a9c384cee46fcc6723ebb89a784580a40e60b706eee1355065"
 
   url "https://github.com/Tiwari1999/Agent-Island/releases/download/v#{version}/AgentIsland-#{version}.dmg"
   name "AgentIsland"

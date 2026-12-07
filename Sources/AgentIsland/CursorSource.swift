@@ -395,6 +395,14 @@ struct ClaudeSource: AgentSource {
         for (sid, pid) in bySession where ProcEnv.info(pid: pid).uiDriven { Self.headless[sid] = false }
 
         let mono = MonoCode.sessionIDs()
+        // Sessions a human is live in: bound from argv here, plus the ones only the CLI can
+        // map. Asked for while any session is still unbound, which is exactly the case a
+        // freshly resumed chat creates, and the pid set gates the spawn so a steady desk is free.
+        var liveChats = Set(bySession.keys)
+        if !unbound.isEmpty {
+            _ = ClaudeAgents.pids(needed: true, live: Set(pids))
+            liveChats.formUnion(ClaudeAgents.liveInteractive())
+        }
 
         // Sessions are transcript files; recency is the file's own mtime.
         var found: [String: (path: String, mtime: Date)] = [:]
@@ -412,7 +420,12 @@ struct ClaudeSource: AgentSource {
                 }
                 let id = String(f.dropLast(6))
                 // A background job is one the user started, however it records its entrypoint; so is a MonoCode tab.
-                if jobs[id] == nil, !mono.contains(id), Self.isHeadless(path: path, id: id) { continue }
+                // So is a session someone is sitting in: a chat resumed from the `claude --resume`
+                // list keeps the `sdk-cli` entrypoint of whatever spawned it, and hiding every
+                // sdk session on that basis hid the resumed chat along with the tool calls. If a
+                // live interactive process owns it, a human is using it — that settles it.
+                if jobs[id] == nil, !mono.contains(id), !liveChats.contains(id),
+                   Self.isHeadless(path: path, id: id) { continue }
                 found[id] = (path, mtime)
             }
         }
@@ -474,14 +487,25 @@ enum ClaudeAgents {
     private static var seeded = false
     private static var attempts = 0
     private static var lastAttempt = Date.distantPast
+    /// The pid set the cache was built from; a change in it is what invalidates the cache.
+    private static var lastLive: Set<Int> = []
+    private static var interactive: Set<String> = []
 
     /// One authoritative read of session→pid, taken the first refresh that finds a session still
     /// unbound. It recovers the bare shared-directory sessions a relaunch orphans: their only
-    /// correct bind was a live hook, gone with the old process. Seeded once per launch — every
-    /// later refresh reads the cache, and a session that starts afterwards rebinds through argv
-    /// or its own live hook, so the refresh loop stays spawn-free.
-    static func pids(needed: Bool) -> [String: Int] {
+    /// correct bind was a live hook, gone with the old process.
+    ///
+    /// Re-seeded when the live `claude` pid set changes, not once per launch. Seeding once meant
+    /// a session resumed afterwards — picked from the `claude --resume` list, so carrying no id
+    /// in argv — never got a pid and never appeared. Keyed on the pid set rather than a timer so
+    /// a steady desk still costs nothing: no new process, no spawn.
+    static func pids(needed: Bool, live: Set<Int> = []) -> [String: Int] {
         lock.lock(); defer { lock.unlock() }
+        if seeded, !live.isEmpty, live != lastLive {
+            // A process appeared or went away, so the map is stale by definition.
+            seeded = false
+            attempts = 0
+        }
         guard !seeded, needed else { return cache }
         // Retrying a failure was right; retrying it on EVERY refresh was not. This spawns a
         // 373 MB node process with an 8s timeout, and a refresh runs every couple of seconds —
@@ -500,11 +524,25 @@ enum ClaudeAgents {
             return cache
         }
         seeded = true
+        lastLive = live
         var fresh: [String: Int] = [:]
+        var inter: Set<String> = []
         for o in arr {
-            if let sid = o["sessionId"] as? String, let pid = o["pid"] as? Int { fresh[sid] = pid }
+            guard let sid = o["sessionId"] as? String else { continue }
+            if let pid = o["pid"] as? Int { fresh[sid] = pid }
+            // A session someone is sitting in, as the CLI itself reports it. This is what
+            // separates a chat the user resumed from the SDK calls a tool makes and drops.
+            if (o["kind"] as? String) == "interactive" { inter.insert(sid) }
         }
         cache = fresh
+        interactive = inter
         return cache
+    }
+
+    /// Session ids the CLI reports as live interactive sessions. Empty until the first seed, so
+    /// callers must treat empty as "don't know yet" rather than "none".
+    static func liveInteractive() -> Set<String> {
+        lock.lock(); defer { lock.unlock() }
+        return interactive
     }
 }

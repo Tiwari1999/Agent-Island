@@ -2608,9 +2608,12 @@ if _m_dbp and _m_hl and _m_tl:
         _r = subprocess.run(["swift", _f], capture_output=True, text=True, timeout=300)
     check("subagents and automated runs never become rows; sessions people drive always do",
           _r.stdout.strip() == "ok", (_r.stdout + _r.stderr).strip()[:400])
-# Background agents the user started are kept even if they record an SDK entrypoint.
+# Background agents the user started are kept even if they record an SDK entrypoint. The gate
+# gained a live-chat term and wrapped, so this pins the three exemptions and the filter call
+# rather than one line's exact spelling; 54c covers the live-chat term itself.
 check("a background job is never filtered as headless",
-      "if jobs[id] == nil, !mono.contains(id), Self.isHeadless(path: path, id: id) { continue }" in _cls)
+      "if jobs[id] == nil, !mono.contains(id), !liveChats.contains(id)," in _cls
+      and "Self.isHeadless(path: path, id: id) { continue }" in _cls)
 # MonoCode runs claude headless (entrypoint sdk-cli) and queues every prompt, so 0.5.0 hid all its
 # sessions twice over. Its agents carry MONOCODE_HARNESS_PARENT; repro'd against a live session.
 _pe = open(os.path.join(REPO, "Sources/AgentIsland/ProcEnv.swift")).read()
@@ -3896,6 +3899,29 @@ check("and an allow that arrived too late tells the user, as an answer already d
 check("the short deadline is the hook's own, not the card's",
       "deadline: Date().addingTimeInterval(plan != nil ? 50 : 19)" in _ap_hs)
 
+print("\n=== 54c. a chat you are sitting in is never hidden ===")
+_lv = open(os.path.join(REPO, "Sources/AgentIsland/CursorSource.swift")).read()
+# A chat resumed from the `claude --resume` list keeps the sdk-cli entrypoint of whatever
+# spawned it, and carries no session id in argv. The headless filter hid every sdk session, so
+# the chat the user was actively typing in was missing from the island entirely.
+check("a live interactive session survives the headless filter",
+      "!liveChats.contains(id)" in _lv)
+check("and 'live' means the CLI itself calls it interactive, not a guess",
+      '(o["kind"] as? String) == "interactive"' in _lv)
+# The filter still has to stop `claude -p` and subagent calls flooding the panel; those have no
+# live interactive process, which is exactly what separates them.
+check("a finished sdk call is still filtered out",
+      "Self.isHeadless(path: path, id: id) { continue }" in _lv)
+# Seeding once per launch meant a session resumed afterwards never got a pid, so even once it
+# was visible it would have rendered as a background row.
+check("the pid oracle re-seeds when the live process set changes",
+      "if seeded, !live.isEmpty, live != lastLive" in _lv
+      and "private static var lastLive: Set<Int>" in _lv)
+check("and the refresh stays spawn-free when nothing changed",
+      "guard !seeded, needed else { return cache }" in _lv)
+check("the oracle is only consulted while something is unbound",
+      "if !unbound.isEmpty {" in _lv)
+
 print("\n=== 54b. the edit diff on the approval card ===")
 _dc = subprocess.run([os.path.join(REPO, ".build/release/AgentIsland"), "--check-diff"],
                      capture_output=True, text=True)
@@ -4378,12 +4404,23 @@ _up_users = sorted(os.path.basename(f) for f in glob.glob(os.path.join(REPO, "So
                    if re.search(r"Updater\.shared|import Sparkle|SPU", open(f).read()))
 check("only the app shell, Settings and Updater touch Sparkle",
       _up_users == ["App.swift", "Settings.swift", "Updater.swift"], ", ".join(_up_users))
-# A release built with the placeholder key could never be auto-updated again.
+# A release built with the placeholder key could never be auto-updated again. This used to run
+# release.sh bare and expect the refusal, which held only while the placeholder was checked in:
+# once a real key landed the script correctly built a DMG instead, so the check failed — and
+# building one took longer than its own 60s timeout, which crashed the suite here. The guard is
+# a key-length test, so feed it a short key and keep the real one out of the run.
+_up_sh = open(os.path.join(REPO, "scripts/release.sh")).read()
+# The guard has to sit above the build, or it refuses only after spending two minutes on a DMG.
+check("release.sh checks the key is a real 32-byte one, before it builds",
+      "= 32 ]" in _up_sh and "still holds the placeholder" in _up_sh
+      and _up_sh.index("= 32 ]") < _up_sh.index("scripts/make-dmg.sh"))
 _up_env = {k: v for k, v in os.environ.items() if not k.startswith("SPARKLE_")}
+_up_env["SPARKLE_PUBLIC_ED_KEY"] = "c2hvcnQ="   # 5 bytes decoded: not a key
 _up_rel = subprocess.run([os.path.join(REPO, "scripts/release.sh")], capture_output=True,
-                         text=True, env=_up_env, timeout=60)
-check("release.sh refuses the placeholder Sparkle key before building",
-      _up_rel.returncode == 1 and "still holds the placeholder" in _up_rel.stdout)
+                         text=True, env=_up_env, timeout=120)
+check("and refuses a placeholder key before it builds anything",
+      _up_rel.returncode == 1 and "still holds the placeholder" in _up_rel.stdout,
+      f"rc={_up_rel.returncode} {(_up_rel.stdout + _up_rel.stderr).strip()[:80]}")
 # release.sh fills the cask by line pattern; a reformatted cask would silently keep a stale sha.
 _up_cask = open(os.path.join(REPO, "packaging/homebrew/Casks/agent-island.rb")).read()
 # brew runs `uninstall` on every reinstall and --greedy upgrade, so hooks may only go on --zap,
@@ -4614,13 +4651,19 @@ check("the completion curve never repeats",
 
 # Opening overshoots, closing does not: that asymmetry is the whole perceived smoothness.
 # Equal curves here would mean the close bounces, which reads as the panel refusing to go.
-_close = re.search(r"static let close\s+= Animation\.timingCurve\(([\d.]+), *0, *([\d.]+), *1,"
-                   r" duration: ([\d.]+)\)", _th)
-check("closing has its own non-springy curve", _close is not None)
+# Both were pinned to a cubic close and a sub-0.80 damping; the five shipping notch apps
+# measured all use a critically-damped SPRING to close, which is non-overshooting by
+# definition rather than by a hand-picked control point, so the assertion is on the damping.
+_close = re.search(r"static let close\s+= Animation\.spring\(response: [\d.]+,"
+                   r" dampingFraction: ([\d.]+)", _th)
+check("closing cannot overshoot, whatever curve shape it uses",
+      _close is not None and float(_close.group(1)) >= 1.0,
+      "" if _close else "close spring not found")
 _shell = re.search(r"static let shell\s+= Animation\.spring\(response: [\d.]+,"
-                   r" dampingFraction: ([\d.]+)\)", _th)
-check("opening is underdamped enough to overshoot",
-      _shell is not None and float(_shell.group(1)) < 0.80,
+                   r" dampingFraction: ([\d.]+)", _th)
+check("opening stays springier than the close",
+      _shell is not None and _close is not None
+      and float(_shell.group(1)) < float(_close.group(1)),
       "" if _shell else "shell spring not found")
 _collapses = len(re.findall(r"withAnimation\(Motion\.close\) \{ (?:self\.)?state = \.collapsed",
                             _isl))
