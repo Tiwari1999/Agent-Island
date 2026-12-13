@@ -467,6 +467,10 @@ final class HookStream: ObservableObject {
                 // clearing it let a long command's row go idle. Esc ends a tool via StopFailure.
                 if !state.inTool { state.detail = "thinking" }
                 state.waiting = false
+            case "SessionStart" where obj["source"] as? String == "resume":
+                // Resuming writes to the transcript, so the mtime guess called every resumed
+                // session working; it sits at a prompt until a prompt or tool call opens a turn.
+                state.active = false
             default: break
             }
             updates[session] = state
