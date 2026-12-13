@@ -1469,6 +1469,11 @@ check("an open turn is still bounded by the process existing",
 # Two-valued turn state was wrong in both directions: false made a session whose only event
 # was a SessionStart look finished, true made a login notification look like work.
 check("turn state distinguishes ended from never-opened", "var active: Bool?" in _hs2)
+# Resume writes to the transcript; the mtime guess then called every resumed session working.
+check("a resumed session starts idle, not on the transcript-mtime guess",
+      'case "SessionStart" where obj["source"] as? String == "resume":\n'
+      "                // Resuming writes" in _hs2
+      and _hs2.split('case "SessionStart" where', 1)[-1].split("default:", 1)[0].count("state.active = false") == 1)
 check("an unopened turn defers to the vendor rather than guessing",
       "if let open = l.active {" in _as2 and "return agent.isWorking" in _as2)
 
