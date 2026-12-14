@@ -28,6 +28,7 @@ enum Reopen {
             case .cursor: return "ssh -t \(host) cursor-agent --resume \(sid)"
             case .gemini: return "ssh -t \(host) gemini --resume \(sid)"
             case .opencode: return "ssh -t \(host) opencode --session \(sid)"
+            case .grok: return "ssh -t \(host) grok --resume \(sid)"
             }
         }
         guard Approvals.validID(agent.sessionId) else { return nil }
@@ -47,6 +48,8 @@ enum Reopen {
             return "\(Shell.gemini) --resume \(agent.sessionId)"
         case .opencode:
             return "\(Shell.opencode) --session \(agent.sessionId)"
+        case .grok:
+            return "\(Shell.grok) --resume \(agent.sessionId)"
         }
     }
 

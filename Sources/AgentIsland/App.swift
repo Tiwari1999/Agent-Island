@@ -153,7 +153,7 @@ struct AgentIslandApp {
         if let i = CommandLine.arguments.firstIndex(of: "--discover"),
            let v = CommandLine.arguments.dropFirst(i + 1).first.flatMap(Vendor.init) {
             let all: [AgentSource] = [ClaudeSource(), CodexSource(), CursorSource(),
-                                      GeminiSource(), OpenCodeSource()]
+                                      GeminiSource(), OpenCodeSource(), GrokSource()]
             for a in all.filter({ $0.vendor == v && $0.isAvailable }).flatMap({ $0.discover() }) {
                 print("\(a.sessionId) | state=\(a.state ?? "-") | name=\(a.name ?? "-") "
                       + "| title=\(a.titleOverride ?? "-") | prompt=\(a.promptOverride ?? "-") "
@@ -167,7 +167,7 @@ struct AgentIslandApp {
         if let i = CommandLine.arguments.firstIndex(of: "--benchmark-discovery") {
             let runs = CommandLine.arguments.dropFirst(i + 1).first.flatMap(Int.init) ?? 3
             let sources: [AgentSource] = [ClaudeSource(), CodexSource(), CursorSource(),
-                                          GeminiSource(), OpenCodeSource(), RemoteSource()]
+                                          GeminiSource(), OpenCodeSource(), GrokSource(), RemoteSource()]
             for run in 1...runs {
                 var line = "run \(run):"
                 var total = 0.0

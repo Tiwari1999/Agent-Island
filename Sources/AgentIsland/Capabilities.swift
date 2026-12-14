@@ -31,10 +31,11 @@ enum Capability {
         case .cursor: dir = "/.cursor"
         case .gemini: dir = "/.gemini"
         case .opencode: dir = "/.local/share/opencode"
+        case .grok: dir = "/.grok"
         }
         return FileManager.default.fileExists(atPath: Home.path + dir)
     }
 
-    static let all: [Vendor] = [.claude, .codex, .cursor, .gemini, .opencode]
+    static let all: [Vendor] = [.claude, .codex, .cursor, .gemini, .opencode, .grok]
     static var present: [Vendor] { all.filter(installed) }
 }

@@ -14,6 +14,7 @@ enum Shell {
     static let codex = resolve("codex")
     static let cursorAgent = resolve("cursor-agent")
     static let gemini = resolve("gemini")
+    static let grok = resolve("grok")
     static let opencode = resolve("opencode", extra: [NSHomeDirectory() + "/.opencode/bin/opencode"])
 
     /// Process creation is the dominant energy cost in a poller, so it is counted rather than

@@ -721,8 +721,8 @@ check("so the bar prints no percentage at all",
 check("the primary agent is chosen by how many rows are its own",
       "counts[r.agent.vendor, default: 0] += 1" in
       open(os.path.join(REPO,"Sources/AgentIsland/AgentStore.swift")).read())
-check("cursor, gemini and opencode are not given a limit they do not publish",
-      "case .cursor, .gemini, .opencode: return Quota()" in vw4 and "publishes no limits" in vw4)
+check("cursor, gemini, opencode and grok are not given a limit they do not publish",
+      "case .cursor, .gemini, .opencode, .grok: return Quota()" in vw4 and "publishes no limits" in vw4)
 
 print("\n=== 9l. one click, and sessions that argv cannot name ===")
 isl5=open(os.path.join(REPO,"Sources/AgentIsland/Island.swift")).read()
@@ -4490,6 +4490,31 @@ check("gemini: the cwd is read from .project_root", _gr.get("cwd") == _gwork, _g
 check("gemini: the relaunched child, not its wrapper, is the session's process",
       len(_kids) == 1 and _gr.get("pid") == _kids[0], f"{_gr.get('pid')} vs children {_kids}")
 check("gemini: a live process makes the row open", _gr.get("state") in ("busy","idle"), _gr.get("state",""))
+# Grok keeps live sessions in active_sessions.json and prompts per percent-encoded cwd.
+_gkfx = tempfile.mkdtemp(); _gkw = os.path.join(_gkfx, "my proj")
+_gks = os.path.join(_gkfx, ".grok/sessions", _gkw.replace("/", "%2F").replace(" ", "%20"))
+os.makedirs(_gks)
+with open(os.path.join(_gks, "prompt_history.jsonl"), "w") as _f:
+    for _sid, _t, _bash in (("gk-live", "fix the login bug", False), ("gk-live", "ls", True),
+                            ("gk-live", "now add a test", False), ("gk-old", "explain the cache", False)):
+        _f.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                             "session_id": _sid, "prompt": _t, "is_bash": _bash}) + "\n")
+json.dump([{"session_id": "gk-live", "pid": os.getpid(), "cwd": _gkw},
+           {"session_id": "gk-dead", "pid": 999999, "cwd": _gkw}],
+          open(os.path.join(_gkfx, ".grok/active_sessions.json"), "w"))
+_gkr = subprocess.run([os.path.join(REPO,".build/release/AgentIsland"),"--discover","grok"],
+                      capture_output=True,text=True,timeout=60,env=dict(os.environ,AGENTISLAND_HOME=_gkfx))
+_gk = {l.split(" | ")[0]: dict(kv.split("=",1) for kv in l.split(" | ")[1:])
+       for l in _gkr.stdout.splitlines() if " | " in l}
+_shutil.rmtree(_gkfx, ignore_errors=True)
+check("grok: prompt-history sessions are rows, a dead pid adds none", set(_gk) == {"gk-live", "gk-old"}, str(sorted(_gk)))
+check("grok: first and last typed prompts, shell commands skipped",
+      _gk.get("gk-live",{}).get("title") == "fix the login bug"
+      and _gk.get("gk-live",{}).get("prompt") == "now add a test", str(_gk.get("gk-live")))
+check("grok: a live session carries its pid and decoded cwd",
+      _gk.get("gk-live",{}).get("pid") == str(os.getpid()) and _gk.get("gk-live",{}).get("cwd") == _gkw,
+      str(_gk.get("gk-live")))
+check("grok: a session with no live process is closed", _gk.get("gk-old",{}).get("pid") == "-")
 _or = _o.get("ses_live", {})
 check("opencode: archived and child sessions are not rows", set(_o) == {"ses_live","ses_named"}, str(sorted(_o)))
 check("opencode: the placeholder title is not a name", _or.get("name") == "-", _or.get("name",""))
