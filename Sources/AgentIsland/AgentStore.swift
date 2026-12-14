@@ -268,7 +268,7 @@ final class AgentStore: ObservableObject {
         watcher = SourceWatcher(paths: [
             home + "/.claude/projects", home + "/.claude/jobs",
             home + "/.codex/sessions", home + "/.cursor/chats", home + "/.cursor/acp-sessions",
-            home + "/.gemini/tmp", home + "/.local/share/opencode",
+            home + "/.gemini/tmp", home + "/.local/share/opencode", home + "/.grok/sessions",
         ]) { [weak self] in
             Task { @MainActor [weak self] in self?.refresh() }
         }
@@ -425,7 +425,7 @@ final class AgentStore: ObservableObject {
     /// Every vendor present on the machine. Absent tools cost nothing — `isAvailable` is a
     /// file check — so this list can grow without a settings switch.
     private let sources: [AgentSource] = [ClaudeSource(), CodexSource(), CursorSource(),
-                                          GeminiSource(), OpenCodeSource(), RemoteSource()]
+                                          GeminiSource(), OpenCodeSource(), GrokSource(), RemoteSource()]
 
     /// Discovery mutates each vendor's static caches, so exactly one may be in flight. This also
     /// stops polls from stacking up behind a slow one — the shape that made a single wedged

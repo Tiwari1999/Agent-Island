@@ -691,7 +691,7 @@ struct PanelView: View {
         switch v {
         case .claude: return status.quota
         case .codex:  return CodexSource.quota
-        case .cursor, .gemini, .opencode: return Quota()
+        case .cursor, .gemini, .opencode, .grok: return Quota()
         }
     }
 

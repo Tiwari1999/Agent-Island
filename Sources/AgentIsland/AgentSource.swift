@@ -4,7 +4,7 @@ import Foundation
 /// session state somewhere different — but once discovered they are all just a pid in a terminal,
 /// which is why jump and host detection stay vendor-agnostic.
 enum Vendor: String {
-    case claude, codex, cursor, gemini, opencode
+    case claude, codex, cursor, gemini, opencode, grok
 
     var label: String {
         switch self {
@@ -13,6 +13,7 @@ enum Vendor: String {
         case .cursor:   return "Cursor"
         case .gemini:   return "Gemini"
         case .opencode: return "OpenCode"
+        case .grok:     return "Grok"
         }
     }
 }

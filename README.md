@@ -4,7 +4,7 @@
 
 **Your MacBook notch, turned into mission control for every coding agent you run.**
 
-Claude Code · Codex · Cursor · Gemini CLI · OpenCode — one panel, at a glance · jump to the exact terminal tab · approve and answer without leaving the notch
+Claude Code · Codex · Cursor · Gemini CLI · OpenCode · Grok — one panel, at a glance · jump to the exact terminal tab · approve and answer without leaving the notch
 
 [![Platform](https://img.shields.io/badge/macOS-14%2B-000000?style=flat-square&logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift](https://img.shields.io/badge/Swift-6.0-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
@@ -57,7 +57,7 @@ Agent Island puts the answer where your eyes already are.
 ### 👀 See
 | | |
 |---|---|
-| 🧩 **Every agent** | Claude Code, Codex, Cursor, Gemini CLI and OpenCode in one list, each labelled with its own vendor, including sessions you run from [MonoCode](https://github.com/hardbeat920/monocode) (clicking one brings MonoCode forward) |
+| 🧩 **Every agent** | Claude Code, Codex, Cursor, Gemini CLI, OpenCode and Grok CLI in one list, each labelled with its own vendor (Grok rows list and jump, but always read idle: its turns live in a database we do not read), including sessions you run from [MonoCode](https://github.com/hardbeat920/monocode) (clicking one brings MonoCode forward) |
 | 📋 **Live sessions** | Title, project, model, terminal and the tool call happening right now |
 | 🎯 **Task progress** | `4/9` with the current step, from Claude's own task list |
 | 🧠 **Context pressure** | A per-session ring — compact *before* the cliff, not after |
@@ -226,7 +226,7 @@ rm -rf ~/Applications/AgentIsland.app
 ### Requirements
 
 - 🍎 macOS 14+
-- 🤖 At least one of Claude Code, Codex, Cursor, Gemini CLI or OpenCode — whichever are installed are picked up automatically
+- 🤖 At least one of Claude Code, Codex, Cursor, Gemini CLI, OpenCode or Grok CLI — whichever are installed are picked up automatically
 - 🖥️ For the **precise jump**: Warp, iTerm2, Terminal.app, kitty, WezTerm, cmux, tmux, or a VS Code / Cursor terminal (Ghostty on builds newer than 1.3). Anywhere else the jump brings the app forward, and the row says why
 
 ### What each agent supports
