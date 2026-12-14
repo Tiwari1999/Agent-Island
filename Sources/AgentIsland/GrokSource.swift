@@ -2,7 +2,7 @@ import Foundation
 
 /// Grok CLI sessions. Running ones are in `~/.grok/active_sessions.json` (id, pid, cwd); every
 /// prompt is a line in `~/.grok/sessions/<percent-encoded cwd>/prompt_history.jsonl`.
-/// Its transcript sits in the daemon's SQLite, so this reads neither turns nor context.
+/// Its transcript sits in the daemon's SQLite, so context is unknown; working comes from its hooks.
 struct GrokSource: AgentSource {
     let vendor: Vendor = .grok
 
@@ -45,7 +45,7 @@ struct GrokSource: AgentSource {
             if s.at.map({ $0 < cutoff }) ?? false, live[id] == nil { return nil }
             return Agent(
                 sessionId: id, name: nil, cwd: s.cwd,
-                // shortcut: no working signal outside the daemon's SQLite, so a live session reads idle.
+                // Grok runs Claude Code's hooks, so the hook stream decides working; this is only the fallback.
                 state: live[id] == nil ? nil : "idle",
                 status: nil, pid: live[id]?.pid, vendor: .grok,
                 lastActiveOverride: s.at,
